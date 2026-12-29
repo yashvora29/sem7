@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sem7: Research Methodology podcast</title>
+<meta name="description" content="Listen to the whole Research Methodology syllabus and practise the exam answers.">
+<meta name="theme-color" content="#20305c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="view" tabindex="-1"><p class="empty">Loading your episodes…</p></main>
+
+<div id="dock">
+  <div id="mini" hidden>
+    <button id="mini-open" type="button">
+      <span id="mini-code" class="code"></span>
+      <span id="mini-title"></span>
+    </button>
+    <button id="mini-play" class="round" type="button" aria-label="Play"></button>
+    <div id="mini-bar"><i></i></div>
+  </div>
+  <nav aria-label="Main">
+    <a href="#listen">Listen</a>
+    <a href="#answers">Answers</a>
+    <a href="#plan">Plan</a>
+  </nav>
+</div>
+
+<dialog id="player" aria-labelledby="p-title">
+  <header>
+    <button id="p-close" type="button">Close</button>
+    <button id="p-sleep" type="button">Sleep timer</button>
+  </header>
+  <div id="p-scroll">
+    <div id="p-chapters" aria-label="Chapters"></div>
+    <div id="p-lines"></div>
+  </div>
+  <footer>
+    <p id="p-code" class="code"></p>
+    <h2 id="p-title"></h2>
+    <input id="p-seek" type="range" min="0" max="100" step="1" value="0" aria-label="Position">
+    <div class="times"><span id="p-now">0:00</span><span id="p-left">0:00</span></div>
+    <div class="controls">
+      <button id="p-speed" type="button" aria-label="Playback speed">1x</button>
+      <button id="p-back" type="button" aria-label="Back 15 seconds">−15</button>
+      <button id="p-play" class="round big" type="button" aria-label="Play"></button>
+      <button id="p-fwd" type="button" aria-label="Forward 15 seconds">+15</button>
+      <button id="p-next" type="button">Next</button>
+    </div>
+  </footer>
+</dialog>
+
+<p id="toast" role="status"></p>
+<audio id="audio" preload="metadata"></audio>
+<script src="app.js"></script>
+</body>
+</html>
