@@ -33,6 +33,7 @@
 <dialog id="player" aria-labelledby="p-title">
   <header>
     <button id="p-close" type="button">Close</button>
+    <button id="p-share" type="button">Share</button>
     <button id="p-sleep" type="button">Sleep timer</button>
   </header>
   <div id="p-scroll">
@@ -54,7 +55,15 @@
   </footer>
 </dialog>
 
-<p id="toast" role="status"></p>
+<dialog id="share" aria-labelledby="s-title">
+  <h2 id="s-title"></h2>
+  <p id="s-link"></p>
+  <a id="s-whatsapp" class="primary" target="_blank" rel="noopener">Send on WhatsApp</a>
+  <button id="s-copy" type="button">Copy link</button>
+  <button id="s-close" type="button">Close</button>
+</dialog>
+
+<p id="toast" role="status" popover="manual"></p>
 <audio id="audio" preload="metadata"></audio>
 <script src="app.js"></script>
 </body>

@@ -4,6 +4,7 @@ const audio = $("audio"), view = $("view"), player = $("player");
 const ORDER = [3, 4, 1, 2, 5, 6]; // highest marks first
 const SPEEDS = [1, 1.15, 1.25, 1.5, 1.75, 0.85];
 const AUDIO_CACHE = "saboot-audio";
+const SITE = "https://yashvora29.github.io/sem7/";
 
 let data, episodes, current = null, saved = new Set(), downloading = new Map();
 let filter = 0, query = "", openModules = null, sleepAt = 0, liveLine = -1, seeking = false;
@@ -37,6 +38,7 @@ const plain = (url) => url.split("?")[0];
 let toastTimer;
 function toast(text) {
   $("toast").textContent = text;
+  if ($("toast").showPopover) { if ($("toast").matches(":popover-open")) $("toast").hidePopover(); $("toast").showPopover(); } // stay above open dialogs
   $("toast").classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $("toast").classList.remove("show"), 3200);
@@ -81,7 +83,8 @@ function listenPage() {
       next && h("button", { className: "primary", type: "button", onclick: () => start(next) },
         partway ? `Continue ${next.code} from ${clock(store.pos[next.code])}` : `Play ${next.code}`)),
     h("div", { className: "row" }, h("h2", {}, "All episodes"),
-      h("button", { className: "link", type: "button", onclick: downloadAll }, "Download all")),
+      h("div", {}, h("button", { className: "link", type: "button", onclick: () => share() }, "Share app"), " ",
+        h("button", { className: "link", type: "button", onclick: downloadAll }, "Download all"))),
     data.modules.map(moduleCard),
   ];
 }
@@ -97,13 +100,55 @@ function moduleCard(mod) {
       const status = !e.audio ? "Coming soon" : store.done[e.code] ? `${mins(e.duration)}, heard`
         : at > 5 ? `${mins(e.duration - at)} left` : mins(e.duration);
       return h("div", { className: "ep" + (current === e ? " now" : "") },
+        playButton(e),
         h("button", { className: "ep-main", type: "button", disabled: !e.audio, onclick: () => start(e) },
           h("strong", {}, e.title), h("small", {}, `${e.code}, ${status}`)),
-        e.audio && saveButton(e));
+        e.audio && h("div", { className: "ep-tools" }, saveButton(e),
+          h("button", { className: "save", type: "button", "aria-label": `Share ${e.title}`, onclick: () => share(e) }, "Share")));
     }));
   box.addEventListener("toggle", () => openModules[box.open ? "add" : "delete"](mod.n));
   return box;
 }
+
+/* Plays right in the list, without opening the full player */
+function playButton(ep) {
+  const b = h("button", { className: "round", type: "button", disabled: !ep.audio, onclick: () => {
+    if (current === ep) return toggle();
+    load(ep);
+    play();
+  } });
+  b.dataset.play = ep.code;
+  markPlaying(b);
+  return b;
+}
+function markPlaying(b) {
+  const on = !!current && current.code === b.dataset.play && !audio.paused;
+  b.classList.toggle("playing", on);
+  b.setAttribute("aria-label", `${on ? "Pause" : "Play"} ${byCode(b.dataset.play).title}`);
+  b.closest(".ep")?.classList.toggle("now", !!current && current.code === b.dataset.play);
+}
+
+/* ---------- sharing ---------- */
+function share(ep) {
+  const url = ep ? `${SITE}#${ep.code}` : SITE;
+  const text = ep ? `Research Methodology podcast: ${ep.title}` : "Research Methodology podcast and exam answers";
+  $("s-title").textContent = ep ? `Share ${ep.title}` : "Share the Sem7 app";
+  $("s-link").textContent = url;
+  $("s-whatsapp").href = `https://wa.me/?text=${encodeURIComponent(`${text}\n${url}`)}`;
+  $("share").showModal();
+}
+$("s-close").onclick = () => $("share").close();
+$("s-copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("s-link").textContent);
+    $("share").close();
+    toast("Link copied. Paste it in WhatsApp.");
+  } catch {
+    getSelection().selectAllChildren($("s-link"));
+    toast("Press and hold the selected link to copy it.");
+  }
+};
+$("p-share").onclick = () => share(current);
 
 /* ---------- offline downloads ---------- */
 function saveButton(ep) {
@@ -305,6 +350,7 @@ audio.addEventListener("timeupdate", () => {
 });
 for (const ev of ["play", "pause"]) audio.addEventListener(ev, () => {
   for (const b of [$("p-play"), $("mini-play")]) { b.classList.toggle("playing", !audio.paused); b.setAttribute("aria-label", audio.paused ? "Play" : "Pause"); }
+  document.querySelectorAll("[data-play]").forEach(markPlaying);
   if (audio.paused && current && !audio.ended) { store.pos[current.code] = Math.floor(audio.currentTime); persist(); }
 });
 audio.addEventListener("ended", () => {
@@ -352,6 +398,16 @@ if ("mediaSession" in navigator) {
 const PAGES = { listen: listenPage, answers: answersPage, plan: planPage };
 let shown = "";
 function render() {
+  const linked = byCode(location.hash.slice(1)); // a shared link such as #M3-E1
+  if (linked) {
+    history.replaceState(null, "", "#listen");
+    if (!linked.audio) toast(`${linked.code} is not ready yet.`);
+    else {
+      if (current !== linked) { audio.pause(); load(linked); }
+      if (!player.open) player.showModal();
+    }
+    (openModules ||= new Set()).add(linked.m);
+  }
   const name = PAGES[location.hash.slice(1)] ? location.hash.slice(1) : "listen";
   if (name === shown && name === "answers") return; // keep open answers and typed search as they are
   const keep = name === shown ? scrollY : 0;
