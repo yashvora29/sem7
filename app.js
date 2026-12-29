@@ -1,10 +1,38 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const audio = $("audio"), view = $("view"), player = $("player");
+const NATIVE = window.Native; // present only inside the Android app
+/* Stands in for the <audio> element there, so sound keeps playing with the screen off. */
+class NativeAudio extends EventTarget {
+  paused = true; ended = false; readyState = 1; duration = 0; defaultPlaybackRate = 1; #t = 0; #keep = false;
+  set src(url) {
+    this.ended = false;
+    this.duration = current.duration;
+    this.#keep = NATIVE.playing() === current.code; // reopened while this episode is already playing
+    this.paused = !this.#keep;
+    if (!this.#keep) this.#t = 0;
+    NATIVE.load(current.code, current.title);
+    queueMicrotask(() => { this.dispatchEvent(new Event("loadedmetadata")); if (this.#keep) this.dispatchEvent(new Event("play")); this.#keep = false; });
+  }
+  get currentTime() { return this.#t; }
+  set currentTime(t) { if (this.#keep) return; this.#t = t; NATIVE.seek(t); }
+  set playbackRate(r) { NATIVE.rate(r); }
+  play() { NATIVE.play(); return Promise.resolve(); }
+  pause() { NATIVE.pause(); }
+  fromNative(type, t) {
+    if (type === "next") return $("p-next").click();
+    if (type === "error") return toast("This episode could not play. Please try again.");
+    this.#t = t;
+    if (type === "play" || type === "pause") this.paused = type === "pause";
+    this.ended = type === "ended";
+    this.dispatchEvent(new Event(type));
+  }
+}
+const audio = NATIVE ? new NativeAudio() : $("audio"), view = $("view"), player = $("player");
 const ORDER = [3, 4, 1, 2, 5, 6]; // highest marks first
 const SPEEDS = [1, 1.15, 1.25, 1.5, 1.75, 0.85];
 const AUDIO_CACHE = "saboot-audio";
 const SITE = "https://yashvora29.github.io/sem7/";
+const APK = "https://github.com/yashvora29/sem7/releases/latest/download/Sem7.apk";
 
 let data, episodes, current = null, saved = new Set(), downloading = new Map();
 let filter = 0, query = "", openModules = null, sleepAt = 0, liveLine = -1, seeking = false;
@@ -84,7 +112,8 @@ function listenPage() {
         partway ? `Continue ${next.code} from ${clock(store.pos[next.code])}` : `Play ${next.code}`)),
     h("div", { className: "row" }, h("h2", {}, "All episodes"),
       h("div", {}, h("button", { className: "link", type: "button", onclick: () => share() }, "Share app"), " ",
-        h("button", { className: "link", type: "button", onclick: downloadAll }, "Download all"))),
+        !NATIVE && h("button", { className: "link", type: "button", onclick: downloadAll }, "Download all"))),
+    !NATIVE && /Android/.test(navigator.userAgent) && h("a", { className: "primary get", href: APK }, "Get the Android app"),
     data.modules.map(moduleCard),
   ];
 }
@@ -103,7 +132,7 @@ function moduleCard(mod) {
         playButton(e),
         h("button", { className: "ep-main", type: "button", disabled: !e.audio, onclick: () => start(e) },
           h("strong", {}, e.title), h("small", {}, `${e.code}, ${status}`)),
-        e.audio && h("div", { className: "ep-tools" }, saveButton(e),
+        e.audio && h("div", { className: "ep-tools" }, !NATIVE && saveButton(e),
           h("button", { className: "save", type: "button", "aria-label": `Share ${e.title}`, onclick: () => share(e) }, "Share")));
     }));
   box.addEventListener("toggle", () => openModules[box.open ? "add" : "delete"](mod.n));
@@ -140,7 +169,8 @@ function share(ep) {
 $("s-close").onclick = () => $("share").close();
 $("s-copy").onclick = async () => {
   try {
-    await navigator.clipboard.writeText($("s-link").textContent);
+    if (NATIVE) NATIVE.copy($("s-link").textContent);
+    else await navigator.clipboard.writeText($("s-link").textContent);
     $("share").close();
     toast("Link copied. Paste it in WhatsApp.");
   } catch {
@@ -297,7 +327,7 @@ function load(ep, at) {
     names[l.who] && h("b", {}, names[l.who]), l.who === "P" ? "Your turn to answer" : l.text)));
   $("p-scroll").scrollTop = 0;
   liveLine = -1;
-  if ("mediaSession" in navigator) {
+  if (!NATIVE && "mediaSession" in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: ep.title, artist: "Priya and Rohan", album: "Research Methodology",
       artwork: [{ src: "icon-512.png", sizes: "512x512", type: "image/png" }] });
   }
@@ -385,13 +415,20 @@ $("p-sleep").onclick = () => {
   sleepAt = SLEEP[sleepStep] ? Date.now() + SLEEP[sleepStep] * 6e4 : 0;
   $("p-sleep").textContent = sleepAt ? `Stops in ${SLEEP[sleepStep]} min` : "Sleep timer";
 };
-if ("mediaSession" in navigator) {
+if (!NATIVE && "mediaSession" in navigator) {
   const on = (name, fn) => { try { navigator.mediaSession.setActionHandler(name, fn); } catch { /* not supported */ } };
   on("play", play);
   on("pause", () => audio.pause());
   on("seekbackward", () => jump(audio.currentTime - 15));
   on("seekforward", () => jump(audio.currentTime + 15));
   on("nexttrack", () => $("p-next").click());
+}
+
+/* Android back button: close what is open first. Returns false when the app itself should close. */
+function backPressed() {
+  for (const box of [$("share"), player]) if (box.open) { box.close(); return true; }
+  if (shown !== "listen") { location.hash = "listen"; return true; }
+  return false;
 }
 
 /* ---------- start ---------- */
@@ -406,7 +443,7 @@ function render() {
       if (current !== linked) { audio.pause(); load(linked); }
       if (!player.open) player.showModal();
     }
-    (openModules ||= new Set()).add(linked.m);
+    openModules = (openModules || new Set()).add(linked.m);
   }
   const name = PAGES[location.hash.slice(1)] ? location.hash.slice(1) : "listen";
   if (name === shown && name === "answers") return; // keep open answers and typed search as they are
@@ -419,7 +456,7 @@ function render() {
 addEventListener("hashchange", render);
 
 (async () => {
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  if (!NATIVE && "serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
   try {
     const res = await fetch("data.json");
     if (!res.ok) throw new Error(res.status);
@@ -429,7 +466,7 @@ addEventListener("hashchange", render);
     return;
   }
   episodes = data.modules.flatMap((m) => m.episodes.map((e) => ({ ...e, m: m.n })));
-  if ("caches" in window) {
+  if (!NATIVE && "caches" in window) {
     const keys = await (await caches.open(AUDIO_CACHE)).keys();
     saved = new Set(keys.map((r) => new URL(r.url).pathname.split("/").slice(-2).join("/")));
   }
