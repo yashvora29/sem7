@@ -20,7 +20,7 @@ class NativeAudio extends EventTarget {
   pause() { NATIVE.pause(); }
   fromNative(type, t) {
     if (type === "next") return $("p-next").click();
-    if (type === "error") return toast("This episode could not play. Please try again.");
+    if (type === "error") return toast("This episode could not play. Check your internet, or download it on Wi-Fi first.");
     this.#t = t;
     if (type === "play" || type === "pause") this.paused = type === "pause";
     this.ended = type === "ended";
@@ -137,7 +137,7 @@ function listenPage() {
         partway ? `Continue ${next.code} from ${clock(store.pos[next.code])}` : `Play ${next.code}`)),
     h("div", { className: "row" }, h("h2", {}, "All episodes"),
       h("div", {}, h("button", { className: "link", type: "button", onclick: () => share() }, "Share app"), " ",
-        !NATIVE && h("button", { className: "link", type: "button", onclick: downloadAll }, "Download all"))),
+        h("button", { className: "link", type: "button", onclick: downloadAll }, "Download all"))),
     !NATIVE && /Android/.test(navigator.userAgent) && h("a", { className: "primary get", href: APK }, "Get the Android app"),
     myModules().map(moduleCard),
   ];
@@ -157,7 +157,8 @@ function moduleCard(mod) {
         playButton(e),
         h("button", { className: "ep-main", type: "button", disabled: !e.audio, onclick: () => start(e) },
           h("strong", {}, e.title), h("small", {}, `${e.code}, ${status}`)),
-        e.audio && h("div", { className: "ep-tools" }, !NATIVE && saveButton(e),
+        e.audio && h("div", { className: "ep-tools" }, saveButton(e),
+          e.story && h("button", { className: "save", type: "button", "aria-label": `Watch the story of ${e.title}`, onclick: () => watch(e, true) }, "Story"),
           e.video && h("button", { className: "save", type: "button", "aria-label": `Watch ${e.title}`, onclick: () => watch(e) }, "Watch"),
           h("button", { className: "save", type: "button", "aria-label": `Share ${e.title}`, onclick: () => share(e) }, "Share")));
     }));
@@ -219,7 +220,27 @@ function saveButton(ep) {
 }
 const refreshSave = (ep) => document.querySelectorAll(`[data-save="${ep.code}"]`).forEach((b) => b.replaceWith(saveButton(ep)));
 
+/* Inside the Android app the phone itself downloads and keeps the files. */
+const nativeWaiting = new Map();
+function nativeDownload(code, pct) { // pct: 0 to 99 while running, 100 when saved, -1 when it failed
+  const ep = byCode(code);
+  if (pct >= 0 && pct < 100) { downloading.set(code, pct); return refreshSave(ep); }
+  downloading.delete(code);
+  if (pct === 100) saved.add(plain(ep.audio));
+  refreshSave(ep);
+  nativeWaiting.get(code)?.(pct === 100);
+  nativeWaiting.delete(code);
+}
 async function download(ep, quiet) {
+  if (NATIVE) {
+    if (downloading.has(ep.code)) return true;
+    downloading.set(ep.code, 0);
+    refreshSave(ep);
+    const ok = await new Promise((done) => { nativeWaiting.set(ep.code, done); NATIVE.download(ep.code); });
+    if (!ok) toast(`${ep.code} did not download. Check your internet or free space, then try again.`);
+    else if (!quiet) toast(`${ep.code} is saved. You can play it without internet.`);
+    return ok;
+  }
   if (!("caches" in window)) { toast("This browser cannot save episodes for offline use."); return false; }
   if (downloading.has(ep.code)) return true;
   downloading.set(ep.code, 0);
@@ -253,7 +274,8 @@ async function download(ep, quiet) {
 }
 async function removeDownload(ep) {
   if (!confirm(`Remove the download of "${ep.title}"? You can download it again later.`)) return;
-  await (await caches.open(AUDIO_CACHE)).delete(plain(ep.audio));
+  if (NATIVE) NATIVE.removeDownload(ep.code);
+  else await (await caches.open(AUDIO_CACHE)).delete(plain(ep.audio));
   saved.delete(plain(ep.audio));
   refreshSave(ep);
 }
@@ -458,34 +480,35 @@ function addVideos(codes) {
   for (const e of fresh) e.video = `${VIDEOS}${e.code}.mp4`;
   return fresh.length > 0;
 }
+/* Story videos are short, with their own narration, so they do not share the episode's place. */
+function addStories(codes) {
+  const fresh = codes.map(byCode).filter((e) => e && !e.story);
+  for (const e of fresh) e.story = `${VIDEOS}story-${e.code}.mp4`;
+  return fresh.length > 0;
+}
 /* A video has the same sound and timing as its episode, so the place is carried over both ways. */
 const video = $("w-video");
-let videoUrl = "", videoSaved = 0;
-async function watch(ep) {
+let videoSaved = 0, story = false;
+async function watch(ep, asStory = false) {
+  story = asStory;
   const from = current === ep ? audio.currentTime : store.done[ep.code] ? 0 : store.pos[ep.code] || 0;
   if (current !== ep) { audio.pause(); load(ep); }
   audio.pause();
   $("w-title").textContent = ep.title;
   $("watch").showModal();
   try {
-    let url = ep.video;
-    if (NATIVE && !url.startsWith("https:")) { // the phone's web view cannot skip around in a bundled file, but it can in a blob
-      const blob = await (await fetch(plain(ep.video))).blob();
-      if (!$("watch").open || current !== ep) return;
-      url = videoUrl = URL.createObjectURL(new Blob([blob], { type: "video/mp4" }));
-    }
-    video.src = url;
-    video.addEventListener("loadedmetadata", () => { video.currentTime = from < ep.duration - 2 ? from : 0; }, { once: true });
+    video.src = story ? ep.story : ep.video;
+    video.addEventListener("loadedmetadata", () => { video.currentTime = !story && from < ep.duration - 2 ? from : 0; }, { once: true });
     video.defaultPlaybackRate = video.playbackRate = store.rate;
     await video.play();
   } catch (e) {
-    if ($("watch").open && e.name !== "AbortError" && e.name !== "NotAllowedError") toast(navigator.onLine || (NATIVE && !ep.video.startsWith("https:")) ? "This video could not play. Please try again." : "This video needs internet. The audio works without it.");
+    if ($("watch").open && e.name !== "AbortError" && e.name !== "NotAllowedError") toast(navigator.onLine ? "This video could not play. Please try again." : "This video needs internet. The audio works without it.");
   }
 }
 video.addEventListener("play", () => audio.pause());
 audio.addEventListener("play", () => video.pause()); // for example from the lock screen
 video.addEventListener("timeupdate", () => {
-  if (!$("watch").open || video.paused || Date.now() - videoSaved < 3000) return;
+  if (story || !$("watch").open || video.paused || Date.now() - videoSaved < 3000) return;
   videoSaved = Date.now();
   store.pos[current.code] = Math.floor(video.currentTime);
   persist();
@@ -497,8 +520,7 @@ $("watch").addEventListener("close", () => {
   video.pause();
   video.removeAttribute("src");
   video.load();
-  if (videoUrl) { URL.revokeObjectURL(videoUrl); videoUrl = ""; }
-  if (loaded) {
+  if (loaded && !story) {
     if (ended) { store.done[current.code] = 1; delete store.pos[current.code]; } else store.pos[current.code] = Math.floor(at);
     persist();
     jump(ended ? 0 : at);
@@ -553,10 +575,17 @@ addEventListener("hashchange", render);
   }
   if (!data.subjects.some((x) => x.s === store.subject)) store.subject = "M";
   episodes = data.modules.flatMap((m) => m.episodes.map((e) => ({ ...e, s: m.s, m: m.n })));
-  if (!NATIVE && "caches" in window) {
+  if (NATIVE) {
+    const have = new Set(NATIVE.downloads().split(","));
+    for (const e of episodes) {
+      if (e.audio && have.has(e.code)) saved.add(plain(e.audio));
+      if (e.video) e.video = `${VIDEOS}${e.code}.mp4`; // nothing is bundled in the Android app
+    }
+  } else if ("caches" in window) {
     const keys = await (await caches.open(AUDIO_CACHE)).keys();
     saved = new Set(keys.map((r) => new URL(r.url).pathname.split("/").slice(-2).join("/")));
   }
+  try { addStories(JSON.parse(localStorage.sem7stories || "[]")); } catch { /* list is fetched again below */ }
   try { addVideos(JSON.parse(localStorage.sem7videos || "[]")); } catch { /* list is fetched again below */ }
   // The list on the website can grow without an app update.
   fetch(`${SITE}videos.json`, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : [])).then((codes) => {
@@ -564,6 +593,11 @@ addEventListener("hashchange", render);
     try { localStorage.sem7videos = JSON.stringify(codes); } catch { /* storage full or blocked */ }
     if (addVideos(codes) && shown === "listen") render();
     if (current) $("p-watch").hidden = !current.video;
+  }).catch(() => {});
+  fetch(`${SITE}stories.json`, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : [])).then((codes) => {
+    if (!codes.length) return;
+    try { localStorage.sem7stories = JSON.stringify(codes); } catch { /* storage full or blocked */ }
+    if (addStories(codes) && shown === "listen") render();
   }).catch(() => {});
   showRate();
   const last = byCode(store.last);
