@@ -10,7 +10,7 @@ class NativeAudio extends EventTarget {
     this.#keep = NATIVE.playing() === current.code; // reopened while this episode is already playing
     this.paused = !this.#keep;
     if (!this.#keep) this.#t = 0;
-    NATIVE.load(current.code, current.title);
+    NATIVE.load(current.code, current.title, subjectOf(current).name);
     queueMicrotask(() => { this.dispatchEvent(new Event("loadedmetadata")); if (this.#keep) this.dispatchEvent(new Event("play")); this.#keep = false; });
   }
   get currentTime() { return this.#t; }
@@ -28,17 +28,18 @@ class NativeAudio extends EventTarget {
   }
 }
 const audio = NATIVE ? new NativeAudio() : $("audio"), view = $("view"), player = $("player");
-const ORDER = [3, 4, 1, 2, 5, 6]; // highest marks first
 const SPEEDS = [1, 1.15, 1.25, 1.5, 1.75, 0.85];
 const AUDIO_CACHE = "saboot-audio";
 const SITE = "https://yashvora29.github.io/sem7/";
+const VIDEOS = "https://github.com/yashvora29/sem7/releases/download/videos/"; // too big to bundle, so these are streamed
 const APK = "https://github.com/yashvora29/sem7/releases/latest/download/Sem7.apk";
 
 let data, episodes, current = null, saved = new Set(), downloading = new Map();
+const greeted = new Set(); // subjects already shown once, so a module the user closed stays closed
 let filter = 0, query = "", openModules = null, sleepAt = 0, liveLine = -1, seeking = false;
 
 const store = Object.assign(
-  { pos: {}, done: {}, known: {}, rate: 1, exam: "2027-01-07", last: null, today: null },
+  { pos: {}, done: {}, known: {}, rate: 1, subject: "M", exam: "2027-01-07", exams: {}, last: null, plans: {} },
   (() => { try { return JSON.parse(localStorage.saboot || "{}"); } catch { return {}; } })());
 const persist = () => { try { localStorage.saboot = JSON.stringify(store); } catch { /* storage full or blocked */ } };
 
@@ -58,7 +59,24 @@ const mins = (s) => `${Math.max(1, Math.round(s / 60))} min`;
 const midnight = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const parseDay = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const daysLeft = () => Math.round((parseDay(store.exam) - midnight()) / 864e5);
+// "exam" is the Research Methodology date from the first version; the other subjects are in "exams"
+const examDate = () => (store.subject === "M" ? store.exam : store.exams[store.subject] || "");
+const setExam = (d) => { if (store.subject === "M") store.exam = d; else store.exams[store.subject] = d; };
+const daysLeft = () => (examDate() ? Math.round((parseDay(examDate()) - midnight()) / 864e5) : null); // null: no date chosen yet
+const subjectOf = (ep) => data.subjects.find((x) => x.s === ep.s);
+const mine = () => episodes.filter((e) => e.s === store.subject);
+const myModules = () => data.modules.filter((m) => m.s === store.subject);
+const byMarks = () => [...myModules()].sort((a, b) => b.marks - a.marks).map((m) => m.n); // highest marks first
+function subjectSwitch() {
+  return h("div", { className: "subjects", role: "group", "aria-label": "Subject" }, data.subjects.map((x) =>
+    h("button", { type: "button", "aria-pressed": String(x.s === store.subject), onclick: () => {
+      if (x.s === store.subject) return;
+      store.subject = x.s;
+      filter = 0; query = ""; shown = "";
+      persist();
+      render();
+    } }, x.name)));
+}
 const color = (ep) => ({ "--c": `var(--m${ep.m})` });
 const byCode = (code) => episodes.find((e) => e.code === code);
 const progress = (ep) => store.done[ep.code] ? 100 : ep.duration ? Math.min(100, (store.pos[ep.code] || 0) / ep.duration * 100) : 0;
@@ -74,36 +92,43 @@ function toast(text) {
 
 /* ---------- study plan ---------- */
 function schedule() {
-  const left = daysLeft(), studyDays = Math.max(1, left - 1); // keep the last day free for revision
-  const todo = ORDER.flatMap((m) => episodes.filter((e) => e.m === m && !store.done[e.code])).map((e) => e.code);
+  const exam = examDate(), left = daysLeft();
+  const todo = byMarks().flatMap((m) => mine().filter((e) => e.m === m && !store.done[e.code])).map((e) => e.code);
   const key = dayKey(midnight());
-  if (!store.today || store.today.key !== key || store.today.exam !== store.exam) {
-    store.today = { key, exam: store.exam, codes: todo.slice(0, Math.ceil(todo.length / studyDays)) };
+  // Keep the last day free for revision. Without an exam date, suggest three episodes a day.
+  const studyDays = left === null ? Math.max(1, Math.ceil(todo.length / 3)) : Math.max(1, left - 1);
+  let today = store.plans[store.subject];
+  if (!today || today.key !== key || today.exam !== exam) {
+    today = store.plans[store.subject] = { key, exam, codes: todo.slice(0, Math.ceil(todo.length / studyDays)) };
     persist();
   }
-  const rest = todo.filter((c) => !store.today.codes.includes(c)), days = [];
+  const rest = todo.filter((c) => !today.codes.includes(c)), days = [];
   for (let i = 1; i < studyDays; i++) {
     const n = Math.ceil(rest.length / (studyDays - i));
     days.push({ offset: i, codes: rest.splice(0, n) });
   }
-  return { left, days };
+  return { left, days, codes: today.codes };
 }
 
 /* ---------- Listen ---------- */
 function listenPage() {
-  const { left } = schedule();
-  const today = store.today.codes.map(byCode).filter(Boolean);
+  const { left, codes } = schedule();
+  const today = codes.map(byCode).filter(Boolean);
   const resume = byCode(store.last);
-  const next = resume && resume.audio && !store.done[resume.code] ? resume
-    : today.find((e) => e.audio && !store.done[e.code]) || episodes.find((e) => e.audio && !store.done[e.code]);
+  const next = resume && resume.s === store.subject && resume.audio && !store.done[resume.code] ? resume
+    : today.find((e) => e.audio && !store.done[e.code]) || mine().find((e) => e.audio && !store.done[e.code]);
   const partway = next && (store.pos[next.code] || 0) > 5;
-  const count = left > 0 ? [h("b", {}, String(left)), h("span", {}, left === 1 ? "day until" : "days until", h("br"), "your exam")]
+  const count = left === null ? [h("a", { className: "link", href: "#plan" }, "Set your exam date")]
+    : left > 0 ? [h("b", {}, String(left)), h("span", {}, left === 1 ? "day until" : "days until", h("br"), "your exam")]
     : [h("span", {}, left === 0 ? "Your exam is today. All the best!" : "Exam done. Set a new date in Plan.")];
-  if (!openModules) openModules = new Set([next ? next.m : 3]);
+  if (!openModules) openModules = new Set();
+  if (next && !myModules().some((m) => openModules.has(m.s + m.n)) && !greeted.has(store.subject)) openModules.add(next.s + next.m);
+  greeted.add(store.subject);
 
   return [
     h("section", { className: "today" },
-      h("h1", {}, "Research Methodology"),
+      subjectSwitch(),
+      h("h1", {}, data.subjects.find((x) => x.s === store.subject).name),
       h("div", { className: "count" }, count),
       today.length > 0 && h("h2", {}, today.every((e) => store.done[e.code]) ? "Today's episodes are finished" : "Listen today"),
       h("ul", {}, today.map((e) => h("li", {}, h("button", { type: "button", onclick: () => start(e) },
@@ -114,13 +139,13 @@ function listenPage() {
       h("div", {}, h("button", { className: "link", type: "button", onclick: () => share() }, "Share app"), " ",
         !NATIVE && h("button", { className: "link", type: "button", onclick: downloadAll }, "Download all"))),
     !NATIVE && /Android/.test(navigator.userAgent) && h("a", { className: "primary get", href: APK }, "Get the Android app"),
-    data.modules.map(moduleCard),
+    myModules().map(moduleCard),
   ];
 }
 
 function moduleCard(mod) {
-  const eps = episodes.filter((e) => e.m === mod.n), done = eps.filter((e) => store.done[e.code]).length;
-  const box = h("details", { className: "module", open: openModules.has(mod.n), style: { "--c": `var(--m${mod.n})` } },
+  const key = mod.s + mod.n, eps = mine().filter((e) => e.m === mod.n), done = eps.filter((e) => store.done[e.code]).length;
+  const box = h("details", { className: "module", open: openModules.has(key), style: { "--c": `var(--m${mod.n})` } },
     h("summary", {}, h("span", { className: "num" }, String(mod.n)),
       h("div", {}, h("h3", {}, mod.name), h("small", {}, `${mod.marks} marks, ${done} of ${eps.length} heard`),
         h("div", { className: "pips" }, eps.map((e) => h("i", { style: { "--p": `${progress(e)}%` } }))))),
@@ -133,9 +158,10 @@ function moduleCard(mod) {
         h("button", { className: "ep-main", type: "button", disabled: !e.audio, onclick: () => start(e) },
           h("strong", {}, e.title), h("small", {}, `${e.code}, ${status}`)),
         e.audio && h("div", { className: "ep-tools" }, !NATIVE && saveButton(e),
+          e.video && h("button", { className: "save", type: "button", "aria-label": `Watch ${e.title}`, onclick: () => watch(e) }, "Watch"),
           h("button", { className: "save", type: "button", "aria-label": `Share ${e.title}`, onclick: () => share(e) }, "Share")));
     }));
-  box.addEventListener("toggle", () => openModules[box.open ? "add" : "delete"](mod.n));
+  box.addEventListener("toggle", () => openModules[box.open ? "add" : "delete"](key));
   return box;
 }
 
@@ -160,7 +186,7 @@ function markPlaying(b) {
 /* ---------- sharing ---------- */
 function share(ep) {
   const url = ep ? `${SITE}#${ep.code}` : SITE;
-  const text = ep ? `Research Methodology podcast: ${ep.title}` : "Research Methodology podcast and exam answers";
+  const text = ep ? `${subjectOf(ep).name} podcast: ${ep.title}` : `Sem7 podcast and exam answers: ${data.subjects.map((x) => x.name).join(", ")}`;
   $("s-title").textContent = ep ? `Share ${ep.title}` : "Share the Sem7 app";
   $("s-link").textContent = url;
   $("s-whatsapp").href = `https://wa.me/?text=${encodeURIComponent(`${text}\n${url}`)}`;
@@ -232,7 +258,7 @@ async function removeDownload(ep) {
   refreshSave(ep);
 }
 async function downloadAll() {
-  const list = episodes.filter((e) => e.audio && !saved.has(plain(e.audio)));
+  const list = mine().filter((e) => e.audio && !saved.has(plain(e.audio)));
   if (!list.length) return toast("Every finished episode is already saved.");
   const mb = Math.round(list.reduce((s, e) => s + e.size, 0) / 1e6);
   if (!confirm(`Download ${list.length} episodes (about ${mb} MB)?`)) return;
@@ -245,23 +271,23 @@ function answersPage() {
   const list = h("div");
   const fill = () => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    const found = episodes.filter((e) => !filter || e.m === filter).flatMap((e) => e.answers.map((qa, i) => ({ e, qa, i })))
+    const found = mine().filter((e) => !filter || e.m === filter).flatMap((e) => e.answers.map((qa, i) => ({ e, qa, i })))
       .filter(({ qa }) => { const t = [qa.q, ...qa.a].join(" ").toLowerCase(); return words.every((w) => t.includes(w)); });
-    list.replaceChildren(...(found.length ? found.map(answerCard) : [h("p", { className: "empty" }, "No answer matches that. Try a shorter word, such as sampling.")]));
+    list.replaceChildren(...(found.length ? found.map(answerCard) : [h("p", { className: "empty" }, "No answer matches that. Try a shorter word.")]));
   };
   const chip = (n, text) => h("button", { type: "button", "aria-label": n ? `Module ${n}` : "All modules", "aria-pressed": String(filter === n), onclick: (ev) => {
     filter = n;
     ev.target.parentNode.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === ev.target)));
     fill();
   } }, text);
-  const total = episodes.reduce((s, e) => s + e.answers.length, 0);
+  const total = mine().reduce((s, e) => s + e.answers.length, 0);
   fill();
   return [
-    h("header", { className: "page-head" }, h("h1", {}, "Exam answers"),
+    h("header", { className: "page-head" }, subjectSwitch(), h("h1", {}, "Exam answers"),
       h("p", {}, `${total} answers, each written for 5 marks or more. Try to write one from memory, then open it to check.`)),
-    h("input", { className: "search", type: "search", placeholder: "Search, for example: t-test", value: query, "aria-label": "Search answers",
+    h("input", { className: "search", type: "search", placeholder: `Search, for example: ${{ M: "t-test", CS: "firewall", ML: "entropy" }[store.subject]}`, value: query, "aria-label": "Search answers",
       oninput: (ev) => { query = ev.target.value; fill(); } }),
-    h("div", { className: "filters", role: "group", "aria-label": "Filter by module" }, chip(0, "All"), data.modules.map((m) => chip(m.n, String(m.n)))),
+    h("div", { className: "filters", role: "group", "aria-label": "Filter by module" }, chip(0, "All"), myModules().map((m) => chip(m.n, String(m.n)))),
     list,
   ];
 }
@@ -284,7 +310,7 @@ function answerCard({ e, qa, i }) {
 
 /* ---------- Plan ---------- */
 function planPage() {
-  const { left, days } = schedule(), base = midnight();
+  const { left, days, codes: todays } = schedule(), base = midnight();
   const row = (offset, codes, note) => {
     const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + offset);
     return h("div", { className: "day" },
@@ -294,16 +320,17 @@ function planPage() {
         h("span", { className: "code" }, e.code), h("span", {}, e.title + (store.done[e.code] ? " (heard)" : ""))))));
   };
   return [
-    h("header", { className: "page-head" }, h("h1", {}, "Your plan"),
-      h("p", {}, "The 20-mark modules come first. The day before the exam is kept free for revision, and the plan adjusts as you finish episodes.")),
-    h("label", { className: "field" }, "Exam date", h("input", { type: "date", value: store.exam, onchange: (ev) => {
-      if (ev.target.value) { store.exam = ev.target.value; persist(); render(); }
+    h("header", { className: "page-head" }, subjectSwitch(), h("h1", {}, "Your plan"),
+      h("p", {}, "The modules with the most marks come first. The day before the exam is kept free for revision, and the plan adjusts as you finish episodes.")),
+    h("label", { className: "field" }, "Exam date", h("input", { type: "date", value: examDate(), onchange: (ev) => {
+      if (ev.target.value) { setExam(ev.target.value); persist(); render(); }
     } })),
-    left > 0 && row(0, store.today.codes),
-    left > 0 && days.filter((d) => d.codes.length).map((d) => row(d.offset, d.codes)),
+    left === null && h("p", { className: "empty" }, "Choose your exam date above to fit the plan to it. Until then, this is three episodes a day."),
+    (left === null || left > 0) && row(0, todays),
+    (left === null || left > 0) && days.filter((d) => d.codes.length).map((d) => row(d.offset, d.codes)),
     left > 1 && row(left - 1, [], "Revise. Open Answers and write the ones you have not ticked."),
-    left >= 0 && row(left, [], "Exam day. All the best!"),
-    left < 0 && h("p", { className: "empty" }, "That date has passed. Pick your next exam date to get a new plan."),
+    left !== null && left >= 0 && row(left, [], "Exam day. All the best!"),
+    left !== null && left < 0 && h("p", { className: "empty" }, "That date has passed. Pick your next exam date to get a new plan."),
   ];
 }
 
@@ -320,6 +347,7 @@ function load(ep, at) {
   $("mini-code").textContent = $("p-code").textContent = ep.code;
   $("mini-title").textContent = $("p-title").textContent = ep.title;
   $("p-seek").max = Math.floor(ep.duration);
+  $("p-watch").hidden = !ep.video;
   $("p-chapters").replaceChildren(...ep.chapters.map((c) => h("button", { type: "button", onclick: () => jump(c.t) },
     h("span", {}, clock(c.t)), c.title)));
   const names = { A: "Priya", B: "Rohan", Q: "Exam question", X: "Priya" };
@@ -328,7 +356,7 @@ function load(ep, at) {
   $("p-scroll").scrollTop = 0;
   liveLine = -1;
   if (!NATIVE && "mediaSession" in navigator) {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: ep.title, artist: "Priya and Rohan", album: "Research Methodology",
+    navigator.mediaSession.metadata = new MediaMetadata({ title: ep.title, artist: "Priya and Rohan", album: subjectOf(ep).name,
       artwork: [{ src: "icon-512.png", sizes: "512x512", type: "image/png" }] });
   }
   paint(from);
@@ -347,7 +375,7 @@ const toggle = () => (audio.paused ? play() : audio.pause());
 const jump = (t) => { audio.currentTime = Math.max(0, Math.min(t, audio.duration || current.duration)); paint(audio.currentTime); };
 function nextEpisode() {
   const i = episodes.indexOf(current);
-  return episodes.slice(i + 1).find((e) => e.audio);
+  return episodes.slice(i + 1).find((e) => e.audio && e.s === current.s);
 }
 function paint(t) {
   if (!current) return;
@@ -424,9 +452,65 @@ if (!NATIVE && "mediaSession" in navigator) {
   on("nexttrack", () => $("p-next").click());
 }
 
+/* ---------- video ---------- */
+function addVideos(codes) {
+  const fresh = codes.map(byCode).filter((e) => e && e.audio && !e.video);
+  for (const e of fresh) e.video = `${VIDEOS}${e.code}.mp4`;
+  return fresh.length > 0;
+}
+/* A video has the same sound and timing as its episode, so the place is carried over both ways. */
+const video = $("w-video");
+let videoUrl = "", videoSaved = 0;
+async function watch(ep) {
+  const from = current === ep ? audio.currentTime : store.done[ep.code] ? 0 : store.pos[ep.code] || 0;
+  if (current !== ep) { audio.pause(); load(ep); }
+  audio.pause();
+  $("w-title").textContent = ep.title;
+  $("watch").showModal();
+  try {
+    let url = ep.video;
+    if (NATIVE && !url.startsWith("https:")) { // the phone's web view cannot skip around in a bundled file, but it can in a blob
+      const blob = await (await fetch(plain(ep.video))).blob();
+      if (!$("watch").open || current !== ep) return;
+      url = videoUrl = URL.createObjectURL(new Blob([blob], { type: "video/mp4" }));
+    }
+    video.src = url;
+    video.addEventListener("loadedmetadata", () => { video.currentTime = from < ep.duration - 2 ? from : 0; }, { once: true });
+    video.defaultPlaybackRate = video.playbackRate = store.rate;
+    await video.play();
+  } catch (e) {
+    if ($("watch").open && e.name !== "AbortError" && e.name !== "NotAllowedError") toast(navigator.onLine || (NATIVE && !ep.video.startsWith("https:")) ? "This video could not play. Please try again." : "This video needs internet. The audio works without it.");
+  }
+}
+video.addEventListener("play", () => audio.pause());
+audio.addEventListener("play", () => video.pause()); // for example from the lock screen
+video.addEventListener("timeupdate", () => {
+  if (!$("watch").open || video.paused || Date.now() - videoSaved < 3000) return;
+  videoSaved = Date.now();
+  store.pos[current.code] = Math.floor(video.currentTime);
+  persist();
+});
+video.addEventListener("ended", () => $("watch").close());
+document.addEventListener("visibilitychange", () => { if (document.hidden) video.pause(); });
+$("watch").addEventListener("close", () => {
+  const at = video.currentTime, ended = video.ended, loaded = video.readyState > 0;
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  if (videoUrl) { URL.revokeObjectURL(videoUrl); videoUrl = ""; }
+  if (loaded) {
+    if (ended) { store.done[current.code] = 1; delete store.pos[current.code]; } else store.pos[current.code] = Math.floor(at);
+    persist();
+    jump(ended ? 0 : at);
+  }
+  render();
+});
+$("w-close").onclick = () => $("watch").close();
+$("p-watch").onclick = () => watch(current);
+
 /* Android back button: close what is open first. Returns false when the app itself should close. */
 function backPressed() {
-  for (const box of [$("share"), player]) if (box.open) { box.close(); return true; }
+  for (const box of [$("share"), $("watch"), player]) if (box.open) { box.close(); return true; }
   if (shown !== "listen") { location.hash = "listen"; return true; }
   return false;
 }
@@ -443,7 +527,9 @@ function render() {
       if (current !== linked) { audio.pause(); load(linked); }
       if (!player.open) player.showModal();
     }
-    openModules = (openModules || new Set()).add(linked.m);
+    store.subject = linked.s;
+    persist();
+    openModules = (openModules || new Set()).add(linked.s + linked.m);
   }
   const name = PAGES[location.hash.slice(1)] ? location.hash.slice(1) : "listen";
   if (name === shown && name === "answers") return; // keep open answers and typed search as they are
@@ -465,11 +551,20 @@ addEventListener("hashchange", render);
     view.replaceChildren(h("p", { className: "empty" }, "The episodes could not load. Check your internet and open the app again."));
     return;
   }
-  episodes = data.modules.flatMap((m) => m.episodes.map((e) => ({ ...e, m: m.n })));
+  if (!data.subjects.some((x) => x.s === store.subject)) store.subject = "M";
+  episodes = data.modules.flatMap((m) => m.episodes.map((e) => ({ ...e, s: m.s, m: m.n })));
   if (!NATIVE && "caches" in window) {
     const keys = await (await caches.open(AUDIO_CACHE)).keys();
     saved = new Set(keys.map((r) => new URL(r.url).pathname.split("/").slice(-2).join("/")));
   }
+  try { addVideos(JSON.parse(localStorage.sem7videos || "[]")); } catch { /* list is fetched again below */ }
+  // The list on the website can grow without an app update.
+  fetch(`${SITE}videos.json`, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : [])).then((codes) => {
+    if (!codes.length) return;
+    try { localStorage.sem7videos = JSON.stringify(codes); } catch { /* storage full or blocked */ }
+    if (addVideos(codes) && shown === "listen") render();
+    if (current) $("p-watch").hidden = !current.video;
+  }).catch(() => {});
   showRate();
   const last = byCode(store.last);
   if (last && last.audio) load(last);

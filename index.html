@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Sem7: Research Methodology podcast</title>
-<meta name="description" content="Listen to the whole Research Methodology syllabus and practise the exam answers.">
+<title>Sem7: exam podcast</title>
+<meta name="description" content="Listen to the whole Research Methodology, Cyber Security and Machine Learning syllabus and practise the exam answers.">
 <meta name="theme-color" content="#20305c">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -34,6 +34,7 @@
   <header>
     <button id="p-close" type="button">Close</button>
     <button id="p-share" type="button">Share</button>
+    <button id="p-watch" type="button" hidden>Watch video</button>
     <button id="p-sleep" type="button">Sleep timer</button>
   </header>
   <div id="p-scroll">
@@ -53,6 +54,14 @@
       <button id="p-next" type="button">Next</button>
     </div>
   </footer>
+</dialog>
+
+<dialog id="watch" aria-labelledby="w-title">
+  <header>
+    <h2 id="w-title"></h2>
+    <button id="w-close" type="button">Close video</button>
+  </header>
+  <video id="w-video" playsinline controls controlslist="nodownload nofullscreen" disablepictureinpicture preload="metadata"></video>
 </dialog>
 
 <dialog id="share" aria-labelledby="s-title">

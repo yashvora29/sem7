@@ -1,7 +1,7 @@
 {
-  "name": "Sem7: Research Methodology podcast",
+  "name": "Sem7: exam podcast",
   "short_name": "Sem7",
-  "description": "Listen to the whole Research Methodology syllabus and practise the exam answers.",
+  "description": "Listen to the whole Research Methodology, Cyber Security and Machine Learning syllabus and practise the exam answers.",
   "id": "./",
   "start_url": "./",
   "scope": "./",
