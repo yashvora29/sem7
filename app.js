@@ -35,11 +35,10 @@ const VIDEOS = "https://github.com/yashvora29/sem7/releases/download/videos/"; /
 const APK = "https://github.com/yashvora29/sem7/releases/latest/download/Sem7.apk";
 
 let data, episodes, current = null, saved = new Set(), downloading = new Map();
-const greeted = new Set(); // subjects already shown once, so a module the user closed stays closed
 let filter = 0, query = "", openModules = null, sleepAt = 0, liveLine = -1, seeking = false;
 
 const store = Object.assign(
-  { pos: {}, done: {}, known: {}, rate: 1, subject: "M", exam: "2027-01-07", exams: {}, last: null, plans: {} },
+  { pos: {}, done: {}, known: {}, seen: {}, rate: 1, subject: "M", exam: "2027-01-07", exams: {}, last: null, plans: {} },
   (() => { try { return JSON.parse(localStorage.saboot || "{}"); } catch { return {}; } })());
 const persist = () => { try { localStorage.saboot = JSON.stringify(store); } catch { /* storage full or blocked */ } };
 
@@ -110,7 +109,18 @@ function schedule() {
   return { left, days, codes: today.codes };
 }
 
-/* ---------- Listen ---------- */
+/* ---------- Home ---------- */
+const iPhone = /iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone;
+const stories = () => mine().filter((e) => e.story);
+const nextStory = () => stories().find((e) => !store.seen[e.code]);
+function storyCard(ep) {
+  const seen = !!store.seen[ep.code];
+  return h("button", { className: "story" + (seen ? " seen" : ""), type: "button", style: color(ep),
+    "aria-label": `Watch the story of ${ep.title}${seen ? ", watched" : ""}`, onclick: () => watch(ep, true) },
+    h("span", { className: "pic" }, h("img", { src: `${NATIVE ? SITE : ""}thumb-${ep.code}.jpg`, alt: "", loading: "lazy", width: 300, height: 296, onerror: (ev) => ev.target.remove() }),
+      h("i", {}, seen ? "Watched" : "")),
+    h("strong", {}, ep.title), h("small", {}, ep.code));
+}
 function listenPage() {
   const { left, codes } = schedule();
   const today = codes.map(byCode).filter(Boolean);
@@ -121,25 +131,31 @@ function listenPage() {
   const count = left === null ? [h("a", { className: "link", href: "#plan" }, "Set your exam date")]
     : left > 0 ? [h("b", {}, String(left)), h("span", {}, left === 1 ? "day until" : "days until", h("br"), "your exam")]
     : [h("span", {}, left === 0 ? "Your exam is today. All the best!" : "Exam done. Set a new date in Plan.")];
+  const heard = mine().filter((e) => store.done[e.code]).length, all = mine().length;
   if (!openModules) openModules = new Set();
-  if (next && !myModules().some((m) => openModules.has(m.s + m.n)) && !greeted.has(store.subject)) openModules.add(next.s + next.m);
-  greeted.add(store.subject);
+  const row = stories(), from = nextStory(), first = from ? row.indexOf(from) : 0;
 
   return [
     h("section", { className: "today" },
       subjectSwitch(),
-      h("h1", {}, data.subjects.find((x) => x.s === store.subject).name),
       h("div", { className: "count" }, count),
-      today.length > 0 && h("h2", {}, today.every((e) => store.done[e.code]) ? "Today's episodes are finished" : "Listen today"),
-      h("ul", {}, today.map((e) => h("li", {}, h("button", { type: "button", onclick: () => start(e) },
-        h("span", { className: "code" }, e.code), h("span", { className: store.done[e.code] ? "done" : "" }, e.title))))),
-      next && h("button", { className: "primary", type: "button", onclick: () => start(next) },
-        partway ? `Continue ${next.code} from ${clock(store.pos[next.code])}` : `Play ${next.code}`)),
-    h("div", { className: "row" }, h("h2", {}, "All episodes"),
-      h("div", {}, h("button", { className: "link", type: "button", onclick: () => share() }, "Share app"), " ",
-        h("button", { className: "link", type: "button", onclick: downloadAll }, "Download all"))),
-    !NATIVE && /Android/.test(navigator.userAgent) && h("a", { className: "primary get", href: APK }, "Get the Android app"),
+      h("div", { className: "bar", role: "img", "aria-label": `${heard} of ${all} episodes heard` }, h("i", { style: { width: `${heard / all * 100}%` } })),
+      h("p", { className: "heard" }, `${heard} of ${all} episodes heard`),
+      next && h("button", { className: "continue", type: "button", onclick: () => start(next) },
+        h("span", { className: "round" }),
+        h("span", {}, h("small", {}, partway ? `Continue from ${clock(store.pos[next.code])}` : heard ? "Play next" : "Start here"), h("strong", {}, next.title)))),
+    row.length > 0 && h("div", { className: "row" }, h("h2", {}, "Watch a story"), h("a", { className: "link", href: "#videos" }, `All ${row.length} videos`)),
+    row.length > 0 && h("div", { className: "shelf" }, [...row.slice(first), ...row.slice(0, first)].slice(0, 8).map(storyCard)),
+    today.length > 0 && [h("div", { className: "row" }, h("h2", {}, today.every((e) => store.done[e.code]) ? "Today is finished" : "Listen today"),
+      h("small", {}, `${today.filter((e) => store.done[e.code]).length} of ${today.length} done`)),
+      h("div", { className: "card" }, today.map(episodeRow))],
+    h("div", { className: "row" }, h("h2", {}, "All episodes")),
     myModules().map(moduleCard),
+    iPhone && !store.hint && h("div", { className: "hint" }, h("p", {}, h("strong", {}, "Keep Sem7 on your iPhone"), "In Safari, tap Share, then Add to Home Screen."),
+      h("button", { type: "button", onclick: (ev) => { store.hint = 1; persist(); ev.target.closest(".hint").remove(); } }, "Got it")),
+    !NATIVE && /Android/.test(navigator.userAgent) && h("a", { className: "primary get", href: APK }, "Get the Android app"),
+    h("div", { className: "extras" }, h("button", { type: "button", onclick: downloadAll }, "Download all"),
+      h("button", { type: "button", onclick: () => share() }, "Share app")),
   ];
 }
 
@@ -149,21 +165,54 @@ function moduleCard(mod) {
     h("summary", {}, h("span", { className: "num" }, String(mod.n)),
       h("div", {}, h("h3", {}, mod.name), h("small", {}, `${mod.marks} marks, ${done} of ${eps.length} heard`),
         h("div", { className: "pips" }, eps.map((e) => h("i", { style: { "--p": `${progress(e)}%` } }))))),
-    eps.map((e) => {
-      const at = store.pos[e.code] || 0;
-      const status = !e.audio ? "Coming soon" : store.done[e.code] ? `${mins(e.duration)}, heard`
-        : at > 5 ? `${mins(e.duration - at)} left` : mins(e.duration);
-      return h("div", { className: "ep" + (current === e ? " now" : "") },
-        playButton(e),
-        h("button", { className: "ep-main", type: "button", disabled: !e.audio, onclick: () => start(e) },
-          h("strong", {}, e.title), h("small", {}, `${e.code}, ${status}`)),
-        e.audio && h("div", { className: "ep-tools" }, saveButton(e),
-          e.story && h("button", { className: "save", type: "button", "aria-label": `Watch the story of ${e.title}`, onclick: () => watch(e, true) }, "Story"),
-          e.video && h("button", { className: "save", type: "button", "aria-label": `Watch ${e.title}`, onclick: () => watch(e) }, "Watch"),
-          h("button", { className: "save", type: "button", "aria-label": `Share ${e.title}`, onclick: () => share(e) }, "Share")));
-    }));
+    eps.map(episodeRow));
   box.addEventListener("toggle", () => openModules[box.open ? "add" : "delete"](key));
   return box;
+}
+function statusText(e) {
+  const at = store.pos[e.code] || 0;
+  const time = !e.audio ? "Coming soon" : store.done[e.code] ? "Heard" : at > 5 ? `${mins(e.duration - at)} left` : mins(e.duration);
+  const kept = downloading.has(e.code) ? `, downloading ${downloading.get(e.code)}%` : e.audio && saved.has(plain(e.audio)) ? ", downloaded" : "";
+  return `${e.code}, ${time}${kept}`;
+}
+function episodeRow(e) {
+  const info = h("small", {}, statusText(e));
+  info.dataset.status = e.code;
+  return h("div", { className: "ep" + (current === e ? " now" : ""), style: color(e) },
+    playButton(e),
+    h("button", { className: "ep-main", type: "button", disabled: !e.audio, onclick: () => start(e) }, h("strong", {}, e.title), info),
+    e.story && h("button", { className: "chip", type: "button", "aria-label": `Watch the story of ${e.title}`, onclick: () => watch(e, true) }, "Story"),
+    e.audio && h("button", { className: "dots", type: "button", "aria-label": `More for ${e.title}`, onclick: () => more(e) }));
+}
+/* Everything else for one episode, in a sheet, so the list itself stays simple */
+function more(e) {
+  const act = (text, fn) => h("button", { type: "button", onclick: () => { $("more").close(); fn(); } }, text);
+  $("m-title").textContent = e.title;
+  $("m-info").textContent = statusText(e);
+  $("m-info").dataset.status = e.code;
+  $("m-actions").replaceChildren(...[act("Listen", () => start(e)),
+    e.story && act("Watch the story", () => watch(e, true)),
+    e.video && act("Watch the full video", () => watch(e)),
+    saveButton(e), act("Share", () => share(e))].filter(Boolean));
+  $("more").showModal();
+}
+$("m-close").onclick = () => $("more").close();
+
+/* ---------- Videos ---------- */
+function videosPage() {
+  const list = stories(), seen = list.filter((e) => store.seen[e.code]).length, next = nextStory();
+  const other = data.subjects.find((x) => x.s !== store.subject && episodes.some((e) => e.s === x.s && e.story));
+  return [
+    h("header", { className: "page-head" }, subjectSwitch(), h("h1", {}, "Story videos"),
+      list.length > 0 && h("p", {}, `Each topic as a funny story in under 2 minutes. ${seen} of ${list.length} watched.`)),
+    next && seen > 0 && h("button", { className: "primary first", type: "button", onclick: () => watch(next, true) }, `Watch next: ${next.title}`),
+    !list.length && h("div", { className: "none" }, h("p", {}, `There are no videos for ${data.subjects.find((x) => x.s === store.subject).name} yet. You can still listen to every episode.`),
+      other && h("button", { className: "primary", type: "button", onclick: () => { store.subject = other.s; persist(); shown = ""; render(); } }, `See ${other.name} videos`)),
+    myModules().map((m) => {
+      const eps = list.filter((e) => e.m === m.n);
+      return eps.length > 0 && h("section", { style: { "--c": `var(--m${m.n})` } }, h("h2", { className: "mod" }, h("span", {}, String(m.n)), m.name), h("div", { className: "grid" }, eps.map(storyCard)));
+    }),
+  ];
 }
 
 /* Plays right in the list, without opening the full player */
@@ -213,12 +262,14 @@ function saveButton(ep) {
   const b = h("button", {
     className: "save" + (have ? " saved" : ""), type: "button", disabled: busy,
     onclick: () => (have ? removeDownload(ep) : download(ep)),
-  }, busy ? `${downloading.get(ep.code)}%` : have ? "Saved" : "Download");
+  }, busy ? `Downloading ${downloading.get(ep.code)}%` : have ? "Remove download" : "Download");
   b.dataset.save = ep.code;
   b.setAttribute("aria-label", have ? `${ep.title} is saved. Remove download` : `Download ${ep.title}`);
   return b;
 }
-const refreshSave = (ep) => document.querySelectorAll(`[data-save="${ep.code}"]`).forEach((b) => b.replaceWith(saveButton(ep)));
+const refreshSave = (ep) => { refreshStatus(ep); refreshButtons(ep); };
+const refreshButtons = (ep) => document.querySelectorAll(`[data-save="${ep.code}"]`).forEach((b) => b.replaceWith(saveButton(ep)));
+const refreshStatus = (ep) => document.querySelectorAll(`[data-status="${ep.code}"]`).forEach((x) => { x.textContent = statusText(ep); });
 
 /* Inside the Android app the phone itself downloads and keeps the files. */
 const nativeWaiting = new Map();
@@ -488,24 +539,28 @@ function addStories(codes) {
 }
 /* A video has the same sound and timing as its episode, so the place is carried over both ways. */
 const video = $("w-video");
-let videoSaved = 0, story = false;
+let videoSaved = 0, story = null; // story: the episode whose story is on screen
 async function watch(ep, asStory = false) {
-  story = asStory;
+  story = asStory ? ep : null;
   const from = current === ep ? audio.currentTime : store.done[ep.code] ? 0 : store.pos[ep.code] || 0;
-  if (current !== ep) { audio.pause(); load(ep); }
-  audio.pause();
+  if (current) audio.pause();
+  if (!story && current !== ep) load(ep); // a story leaves your place in the episodes alone
   $("w-title").textContent = ep.title;
-  $("watch").showModal();
+  $("w-next").hidden = !story || !storyAfter(ep);
+  if (!$("watch").open) $("watch").showModal();
   try {
+    video.poster = story ? `${NATIVE ? SITE : ""}thumb-${ep.code}.jpg` : "";
     video.src = story ? ep.story : ep.video;
     video.addEventListener("loadedmetadata", () => { video.currentTime = !story && from < ep.duration - 2 ? from : 0; }, { once: true });
-    video.defaultPlaybackRate = video.playbackRate = store.rate;
+    video.defaultPlaybackRate = video.playbackRate = story ? 1 : store.rate;
     await video.play();
   } catch (e) {
     if ($("watch").open && e.name !== "AbortError" && e.name !== "NotAllowedError") toast(navigator.onLine ? "This video could not play. Please try again." : "This video needs internet. The audio works without it.");
   }
 }
-video.addEventListener("play", () => audio.pause());
+const storyAfter = (ep) => { const all = stories(); return all[all.indexOf(ep) + 1]; };
+$("w-next").onclick = () => watch(storyAfter(story), true);
+video.addEventListener("play", () => { if (current) audio.pause(); });
 audio.addEventListener("play", () => video.pause()); // for example from the lock screen
 video.addEventListener("timeupdate", () => {
   if (story || !$("watch").open || video.paused || Date.now() - videoSaved < 3000) return;
@@ -513,7 +568,15 @@ video.addEventListener("timeupdate", () => {
   store.pos[current.code] = Math.floor(video.currentTime);
   persist();
 });
-video.addEventListener("ended", () => $("watch").close());
+video.addEventListener("ended", () => {
+  if (story) {
+    store.seen[story.code] = 1;
+    persist();
+    const next = storyAfter(story);
+    if (next) return watch(next, true);
+  }
+  $("watch").close();
+});
 document.addEventListener("visibilitychange", () => { if (document.hidden) video.pause(); });
 $("watch").addEventListener("close", () => {
   const at = video.currentTime, ended = video.ended, loaded = video.readyState > 0;
@@ -532,13 +595,13 @@ $("p-watch").onclick = () => watch(current);
 
 /* Android back button: close what is open first. Returns false when the app itself should close. */
 function backPressed() {
-  for (const box of [$("share"), $("watch"), player]) if (box.open) { box.close(); return true; }
+  for (const box of [$("share"), $("more"), $("watch"), player]) if (box.open) { box.close(); return true; }
   if (shown !== "listen") { location.hash = "listen"; return true; }
   return false;
 }
 
 /* ---------- start ---------- */
-const PAGES = { listen: listenPage, answers: answersPage, plan: planPage };
+const PAGES = { listen: listenPage, videos: videosPage, answers: answersPage, plan: planPage };
 let shown = "";
 function render() {
   const linked = byCode(location.hash.slice(1)); // a shared link such as #M3-E1
@@ -591,13 +654,13 @@ addEventListener("hashchange", render);
   fetch(`${SITE}videos.json`, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : [])).then((codes) => {
     if (!codes.length) return;
     try { localStorage.sem7videos = JSON.stringify(codes); } catch { /* storage full or blocked */ }
-    if (addVideos(codes) && shown === "listen") render();
+    if (addVideos(codes) && ["listen", "videos"].includes(shown)) render();
     if (current) $("p-watch").hidden = !current.video;
   }).catch(() => {});
   fetch(`${SITE}stories.json`, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : [])).then((codes) => {
     if (!codes.length) return;
     try { localStorage.sem7stories = JSON.stringify(codes); } catch { /* storage full or blocked */ }
-    if (addStories(codes) && shown === "listen") render();
+    if (addStories(codes) && ["listen", "videos"].includes(shown)) render();
   }).catch(() => {});
   showRate();
   const last = byCode(store.last);

@@ -1,6 +1,6 @@
 // Keeps the app working without internet. Newest files are used when online.
 const SHELL = "saboot-shell", AUDIO = "saboot-audio";
-const FILES = ["./", "index.html", "style.css", "app.js", "data.json", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+const FILES = ["./", "index.html", "style.css", "app.js", "data.json", "manifest.webmanifest", "baloo2.woff2", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
